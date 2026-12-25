@@ -115,23 +115,28 @@ try {
   check("60日分の「今日の5色」がすべてちがう（飽きない）", days === 60, `${days}/60`);
   // 欲ばり（2026-12-25 台帳「欲ばりで★3が約6割。★の境目を変えると過去の点の意味が変わる」）：★の境目は変えず、新しい日から今日の5色に「欲ばりでは★3に届かない色」を混ぜる
   const gd = await page.evaluate(() => {
-    const g = window.__kz, add = (k, n) => new Date(Date.parse(k) + n * 864e5).toISOString().slice(0, 10), FROM = g.GREEDY_RULES.at(-1)[0];
+    const g = window.__kz, add = (k, n) => new Date(Date.parse(k) + n * 864e5).toISOString().slice(0, 10);
+    const FROM = "2027-01-04", ON = g.GREEDY_RULES.find((r) => r[1] > 0), MIN = ON[1]; // FROM は固定（取り消しの行を末尾に足しても、過去の日の照合は変わらない）
     let h = 2166136261, n = 0; const all = [];
     for (let k = g.EPOCH; k < FROM; k = add(k, 1)) { all.push(k + ":" + g.dailyList(k).join(",") + "/" + g.hardList(k).join(",")); n++; }
     for (const ch of all.join("|")) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
-    let few = 0, share = 0, oldShare = 0, same = 0, hardBad = 0; const N = 3000;
-    for (let i = 0; i < N; i++) {
+    let few = 0, same = 0, hardBad = 0, share = 0, oldShare = 0; const N = 3000;
+    for (let i = 0; i < N; i++) { // 日付で決まる下限は、取り消し後の日も含めて、その日の下限を守る（取り消し後は0なので何も求めない）
       const k = add(FROM, i), l = g.dailyList(k), hl = g.hardList(k);
       if (l.filter(g.greedyHard).length < g.greedyMin(k)) few++;
       if (JSON.stringify(l) === JSON.stringify(g.dailyList(k))) same++;
       if (new Set(l).size !== 5 || hl.some((x) => l.includes(x))) hardBad++;
+    }
+    for (let i = 0; i < N; i++) { // 割合は、下限が効いているときの組み方（最初の「下限あり」の行の数）で、日付に関係なく3000通りで見る
+      const seed = g.seedOf("greedy-" + i), l = g.pick(seed, false, [], MIN);
+      if (l.filter(g.greedyHard).length < MIN) few++;
       share += l.filter((x) => !g.greedyHard(x)).length / 5;
-      oldShare += g.pick(g.seedOf(k)).filter((x) => !g.greedyHard(x)).length / 5;
+      oldShare += g.pick(seed).filter((x) => !g.greedyHard(x)).length / 5;
     }
     const rules = g.GREEDY_RULES, sorted = rules.every((r, i) => !i || r[0] > rules[i - 1][0]);
-    return { hash: (h >>> 0).toString(16), n, FROM, few, same, hardBad, share: share / N, oldShare: oldShare / N, sorted, first: rules[0], before: g.greedyMin(add(FROM, -1)), at: g.greedyMin(FROM) };
+    return { hash: (h >>> 0).toString(16), n, few, same, hardBad, share: share / N, oldShare: oldShare / N, sorted, first: rules[0], before: g.greedyMin(add(ON[0], -1)), at: g.greedyMin(ON[0]), onDate: ON[0], FROM };
   });
-  check("過去の日（従来の決まりの日）の今日の5色・上級は、直す前と同じ（結果の画面は日付から組み直すので、変わると記録の意味が変わる）", gd.n === 61 && gd.hash === "11edc867", `${gd.n}日・${gd.hash}`);
+  check("過去の日（従来の決まりの日）の今日の5色・上級は、直す前と同じ（結果の画面は日付から組み直すので、変わると記録の意味が変わる）", gd.n === 61 && gd.hash === "11edc867" && gd.onDate >= gd.FROM, `${gd.n}日・${gd.hash}`);
   check("欲ばりの決まりの表は日付の昇順で、いちばん古い行は「決まりなし」", gd.sorted && gd.first[1] === 0 && gd.before === 0 && gd.at >= 1, JSON.stringify(gd.first));
   check("新しい日の今日の5色には、欲ばりでは★3に届かない色が決まりの数以上入り、毎回同じ・上級と重ならない", gd.few === 0 && gd.same === 3000 && gd.hardBad === 0, `足りない${gd.few}・ずれ${3000 - gd.same}・重なり${gd.hardBad}`);
   check("新しい日は、欲ばりだけで★3の割合が従来（約6割）より10ポイント以上下がる", gd.oldShare - gd.share >= 0.1 && gd.share <= 0.52, `従来${(gd.oldShare * 100).toFixed(1)}% → ${(gd.share * 100).toFixed(1)}%`);
