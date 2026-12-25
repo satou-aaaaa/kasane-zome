@@ -25,6 +25,11 @@ const fams = new Set(COLORS.map((c) => c.f));
 check("色の仲間が6種類以上（毎日いろいろな色が出る）", fams.size >= 6, [...fams].join(","));
 check("どの色もお手本で近く染められる（色の差3.6以内・回数は上限以内）", COLORS.every((c) => c.d <= 3.6 && c.r.reduce((s, x) => s + x, 0) <= MAX && c.r.length === 4));
 check("色の名前は6字以内・読みがある・色は #rrggbb", COLORS.every((c) => [...c.n].length <= 6 && c.y && /^#[0-9a-f]{6}$/.test(c.c)));
+{ // 欲ばりの一致度 g が、ここで計算し直した値と同じか（データの作り忘れ・式のずれを見つける）
+  const base = C.hex2rgb(BASE).map(C.lin), dye = (n) => C.rgb2hex(base.map((v, i) => C.gam(v * VATS.reduce((m, V, k) => m * V.t[i] ** n[k], 1))));
+  const bad = COLORS.filter((c) => { const t = C.lab(C.hex2rgb(c.c)); let n = [0, 0, 0, 0], cur = C.de2000(C.lab(C.hex2rgb(dye(n))), t); for (let st = 0; st < MAX; st++) { let bk = -1, bd = cur; for (let k = 0; k < 4; k++) { const m = n.slice(); m[k]++; const x = C.de2000(C.lab(C.hex2rgb(dye(m))), t); if (x < bd - 1e-9) { bd = x; bk = k; } } if (bk < 0) break; n[bk]++; cur = bd; } return c.g !== Math.max(0, Math.min(100, Math.round(100 - Math.max(0, cur - c.d) * 3))); });
+  check("どの色にも、欲ばりで染めたときの一致度 g があり、計算し直した値と同じ（欲ばりで★3に届かない色が10色以上ある）", bad.length === 0 && COLORS.filter((c) => c.g < 95).length >= 10, bad.map((c) => c.n).join(","));
+}
 { // お手本が本当にいちばん近い染め方か、すべての組み合わせを計算し直して確かめる（データの作り忘れ・式のずれを見つける）
   const base = C.hex2rgb(BASE).map(C.lin);
   const dye = (n) => C.rgb2hex(base.map((v, i) => C.gam(v * VATS.reduce((m, V, k) => m * V.t[i] ** n[k], 1))));
@@ -108,6 +113,33 @@ try {
   check("同じ日（同じ種）なら、だれでも同じ5色になる", b.same === 6000);
   const days = await page.evaluate(() => { const set = new Set(); for (let d = 1; d <= 60; d++) { const k = new Date(Date.UTC(2026, 10, 3 + d)).toISOString().slice(0, 10); set.add(window.__kz.dailyList(k).join()); } return set.size; });
   check("60日分の「今日の5色」がすべてちがう（飽きない）", days === 60, `${days}/60`);
+  // 欲ばり（2026-12-25 台帳「欲ばりで★3が約6割。★の境目を変えると過去の点の意味が変わる」）：★の境目は変えず、新しい日から今日の5色に「欲ばりでは★3に届かない色」を混ぜる
+  const gd = await page.evaluate(() => {
+    const g = window.__kz, add = (k, n) => new Date(Date.parse(k) + n * 864e5).toISOString().slice(0, 10);
+    const FROM = "2027-01-04", ON = g.GREEDY_RULES.find((r) => r[1] > 0), MIN = ON[1]; // FROM は固定（取り消しの行を末尾に足しても、過去の日の照合は変わらない）
+    let h = 2166136261, n = 0; const all = [];
+    for (let k = g.EPOCH; k < FROM; k = add(k, 1)) { all.push(k + ":" + g.dailyList(k).join(",") + "/" + g.hardList(k).join(",")); n++; }
+    for (const ch of all.join("|")) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
+    let few = 0, same = 0, hardBad = 0, share = 0, oldShare = 0; const N = 3000;
+    for (let i = 0; i < N; i++) { // 日付で決まる下限は、取り消し後の日も含めて、その日の下限を守る（取り消し後は0なので何も求めない）
+      const k = add(FROM, i), l = g.dailyList(k), hl = g.hardList(k);
+      if (l.filter(g.greedyHard).length < g.greedyMin(k)) few++;
+      if (JSON.stringify(l) === JSON.stringify(g.dailyList(k))) same++;
+      if (new Set(l).size !== 5 || hl.some((x) => l.includes(x))) hardBad++;
+    }
+    for (let i = 0; i < N; i++) { // 割合は、下限が効いているときの組み方（最初の「下限あり」の行の数）で、日付に関係なく3000通りで見る
+      const seed = g.seedOf("greedy-" + i), l = g.pick(seed, false, [], MIN);
+      if (l.filter(g.greedyHard).length < MIN) few++;
+      share += l.filter((x) => !g.greedyHard(x)).length / 5;
+      oldShare += g.pick(seed).filter((x) => !g.greedyHard(x)).length / 5;
+    }
+    const rules = g.GREEDY_RULES, sorted = rules.every((r, i) => !i || r[0] > rules[i - 1][0]);
+    return { hash: (h >>> 0).toString(16), n, few, same, hardBad, share: share / N, oldShare: oldShare / N, sorted, first: rules[0], before: g.greedyMin(add(ON[0], -1)), at: g.greedyMin(ON[0]), onDate: ON[0], FROM };
+  });
+  check("過去の日（従来の決まりの日）の今日の5色・上級は、直す前と同じ（結果の画面は日付から組み直すので、変わると記録の意味が変わる）", gd.n === 61 && gd.hash === "11edc867" && gd.onDate >= gd.FROM, `${gd.n}日・${gd.hash}`);
+  check("欲ばりの決まりの表は日付の昇順で、いちばん古い行は「決まりなし」", gd.sorted && gd.first[1] === 0 && gd.before === 0 && gd.at >= 1, JSON.stringify(gd.first));
+  check("新しい日の今日の5色には、欲ばりでは★3に届かない色が決まりの数以上入り、毎回同じ・上級と重ならない", gd.few === 0 && gd.same === 3000 && gd.hardBad === 0, `足りない${gd.few}・ずれ${3000 - gd.same}・重なり${gd.hardBad}`);
+  check("新しい日は、欲ばりだけで★3の割合が従来（約6割）より10ポイント以上下がる", gd.oldShare - gd.share >= 0.1 && gd.share <= 0.52, `従来${(gd.oldShare * 100).toFixed(1)}% → ${(gd.share * 100).toFixed(1)}%`);
   const same = await page.evaluate(() => { const { D, dyeHex, pctOf } = window.__kz; return D.COLORS.filter((c) => pctOf(c.r, c) !== 100).map((c) => c.n); });
   check("お手本どおりに染めると100%になる（画面の式とデータが同じ）", same.length === 0, same.join(","));
   { // 画面の染めの式を、検査側（tools/color.cjs）で別に計算した色と突き合わせる
@@ -423,7 +455,7 @@ try {
         for (const d of m) { if (!(d < k && d >= add(k, -7) && d >= g.EPOCH)) bad.push(`${k}:${d}範囲外`); if (s.days[d] || s.late[d]) bad.push(`${k}:${d}遊んだ日`); }
         for (let j = 1; j <= 7; j++) { const d = add(k, -j); if (d >= g.EPOCH && !s.days[d] && !s.late[d] && !m.includes(d)) bad.push(`${k}:${d}抜け`); }
         if (m.join() !== m.slice().sort().reverse().join()) bad.push(`${k}:順`);
-        if (m.length && JSON.stringify(g.dailyList(m[0])) !== JSON.stringify(g.pick(g.seedOf(m[0])))) bad.push(`${k}:問題がちがう`); }
+        if (m.length && JSON.stringify(g.dailyList(m[0])) !== JSON.stringify(g.pick(g.seedOf(m[0]), false, [], g.greedyMin(m[0])))) bad.push(`${k}:問題がちがう`); }
       return { bad: bad.slice(0, 5), n: bad.length, total, first: g.missedDays({ days: {}, late: {} }, g.EPOCH).length }; });
     check("400日分：取りこぼした日は、きのう〜7日前の遊んでいない日だけ・始まりの日より前は無い・その日の5色と同じ問題", r.n === 0 && r.total > 400 && r.first === 0, r.bad.join(" | "));
     await pd.close(); }
